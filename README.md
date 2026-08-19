@@ -70,6 +70,36 @@ task. When the task ends with an error, SVC immediately shuts down.
 
 4. **Termination** phase (`worker.Terminate`): A worker is asked to terminate within a given grace period.
 
+### Group
+
+The life-cycle above states that "Initialization must not block" -- but in
+practice, some workers can't avoid it (e.g. a worker that reconciles some
+external resource's config on every start). `SVC.Run()` initializes workers
+strictly sequentially and only proceeds to the Run phase (which is when the
+health endpoint starts serving, via the `internal-http-server` worker) after
+every registered worker's `Init()` returns. Registering several
+slow-to-initialize workers individually means their `Init()` costs add up in
+serial, which can be enough to blow past a Kubernetes liveness probe's
+budget.
+
+`Group` bundles multiple `Worker`s behind a single `Worker` and runs their
+`Init`/`Run`/`Terminate` concurrently instead, so `SVC.AddWorker(name,
+group)` only costs as much startup time as the slowest single worker in the
+group, not the sum of all of them:
+
+```go
+group := svc.NewGroup().
+    Add("worker-a", workerA).
+    Add("worker-b", workerB).
+    Add("worker-c", workerC)
+
+service.AddWorker("my-group", group)
+```
+
+`Group` also implements `Aliver`, `Healther` and `Gatherer`, aggregating
+those from whichever grouped workers implement them, so `/live`, `/ready`
+and the metrics endpoint keep reflecting every worker in the group.
+
 
 ## Controller
 
